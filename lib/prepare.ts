@@ -9,7 +9,7 @@ import { parser } from './utils/parser.ts'
 
 export default async ({ catalogConfig, capabilities }: PrepareContext<WFSConfig, WFSCapabilities>) => {
   if (!catalogConfig?.url) {
-    throw new Error("L'URL du service WFS est obligatoire.")
+    throw new Error('The WFS service URL is required.')
   }
 
   const urlString = catalogConfig.url.trim()
@@ -17,11 +17,11 @@ export default async ({ catalogConfig, capabilities }: PrepareContext<WFSConfig,
   try {
     url = new URL(urlString)
   } catch (err) {
-    throw new Error("L'URL fournie n'est pas valide.")
+    throw new Error('The provided URL is not valid.')
   }
 
   if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new Error('Seuls les protocoles HTTP et HTTPS sont autorisés.')
+    throw new Error('Only HTTP and HTTPS protocols are allowed.')
   }
 
   try {
@@ -35,11 +35,11 @@ export default async ({ catalogConfig, capabilities }: PrepareContext<WFSConfig,
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(address)
 
     if (isPrivateIp) {
-      throw new Error(`L'URL est interdite car elle pointe vers un réseau interne (${address}).`)
+      throw new Error(`The URL is forbidden because it points to an internal network (${address}).`)
     }
   } catch (err: any) {
-    if (err.message?.includes('interdite')) throw err
-    throw new Error(`Impossible de résoudre l'adresse : ${url.hostname}`)
+    if (err.message?.includes('forbidden')) throw err
+    throw new Error(`Unable to resolve the address: ${url.hostname}`)
   }
 
   catalogConfig.url = url.toString()
@@ -59,11 +59,11 @@ export default async ({ catalogConfig, capabilities }: PrepareContext<WFSConfig,
     const capsResponse = await axios.get(capabilitiesUrl.toString())
     capsParsed = parser.parse(capsResponse.data)
   } catch (error: any) {
-    throw new Error(`Échec du test de connexion : ${error.message}`)
+    throw new Error(`Connection test failed: ${error.message}`)
   }
 
   if (!capsParsed.WFS_Capabilities) {
-    throw new Error('Le serveur n\'est pas de type WFS.')
+    throw new Error('The server is not a WFS server.')
   }
 
   return {

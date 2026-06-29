@@ -77,7 +77,7 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
   const version = catalogConfig.version || '2.0.0'
   const featureTypeName = resourceId
 
-  await log.step('Récupération des métadonnées du FeatureType')
+  await log.step('Retrieving FeatureType metadata')
 
   const capabilitiesUrl = new URL(catalogConfig.url)
   capabilitiesUrl.searchParams.set('service', 'WFS')
@@ -146,7 +146,7 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
       }
     }
   } catch (error) {
-    await log.warning(`Impossible de récupérer les métadonnées pour ${featureTypeName}`)
+    await log.warning(`Unable to retrieve metadata for ${featureTypeName}`)
   }
 
   // Get the number of results
@@ -182,23 +182,23 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
           : parseResponse.FeatureCollection.numberOfFeatures ?? 0
       }
     } catch (error: any) {
-      await log.warning(`Erreur lors de la récupération du nombre total de résultat: ${error.message}. Le nombre de résultat est donc inconnu`)
+      await log.warning(`Error retrieving the total number of results: ${error.message}. The number of results is therefore unknown`)
       nbTotalResults = 'unknown'
     }
   }
 
   if (nbTotalResults !== 'unknown' && nbTotalResults <= 0) {
-    await log.error('Le fichier source ne contient aucune donnée.')
-    throw new Error(`Pas de données dans le fichier à télécharger (nbTotalResults = ${nbTotalResults})`)
+    await log.error('The source file does not contain any data.')
+    throw new Error(`No data in the file to download (nbTotalResults = ${nbTotalResults})`)
   }
 
   if (nbTotalResults !== 'unknown') {
-    await log.info(`Estimation basse : ${nbTotalResults} résultats attendus (certains serveurs peuvent limiter le nombre total alors qu'il y a une pagination)`)
+    await log.info(`Low estimate: ${nbTotalResults} results expected (some servers may cap the total count even though pagination is available)`)
   } else {
-    await log.warning('On ne peut pas estimer le nombre de résultats attendus. On estime que toutes les données seront envoyées en un seul stream.')
+    await log.warning('The number of expected results cannot be estimated. We assume that all data will be sent in a single stream.')
   }
 
-  await log.step('Récupération des données (GetFeature)')
+  await log.step('Retrieving data (GetFeature)')
 
   // Build the GetFeature URL
   const getFeatureUrl = new URL(catalogConfig.url)
@@ -282,7 +282,7 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
         writer.end((err: any) => err ? reject(err) : resolve())
       })
       if (nbResults === 0) {
-        throw new Error('Le fichier source ne contient aucune donnée.')
+        throw new Error('The source file does not contain any data.')
       }
     } else {
       // Fetch first page to extract envelope metadata (crs, etc.)
@@ -342,14 +342,14 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
         writer.end((err: any) => err ? reject(err) : resolve())
       })
       if (nbResults === 0) {
-        throw new Error('Le fichier source ne contient aucune donnée.')
+        throw new Error('The source file does not contain any data.')
       }
     }
   } catch (error: any) {
-    throw new Error(`Erreur lors de la récupération des données: ${error.message}`)
+    throw new Error(`Error retrieving data: ${error.message}`)
   }
 
-  await log.info(`Ressource ${featureTypeName} récupérée avec succès`)
+  await log.info(`Resource ${featureTypeName} retrieved successfully`)
 
   return {
     id: resourceId,

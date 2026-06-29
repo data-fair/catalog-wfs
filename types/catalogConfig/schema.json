@@ -15,7 +15,7 @@
     "url": {
       "type": "string",
       "title": "WFS URL",
-      "description": "URL du service WFS (ex: https://geoserver.example.com/wfs)",
+      "description": "URL of the WFS service (e.g. https://geoserver.example.com/wfs)",
       "x-i18n-description": {
         "fr": "URL du service WFS (ex: https://geoserver.example.com/wfs)"
       },
@@ -28,8 +28,11 @@
     },
     "version": {
       "type": "string",
-      "title": "Version WFS",
-      "description": "Version du service WFS à utiliser",
+      "title": "WFS Version",
+      "x-i18n-title": {
+        "fr": "Version WFS"
+      },
+      "description": "Version of the WFS service to use",
       "x-i18n-description": {
         "fr": "Version du service WFS à utiliser"
       },

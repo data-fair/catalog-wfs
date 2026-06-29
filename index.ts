@@ -1,6 +1,7 @@
 import type CatalogPlugin from '@data-fair/types-catalogs'
 import { configSchema, assertConfigValid, type WFSConfig } from '#types'
 import { type WFSCapabilities, capabilities } from './lib/capabilities.ts'
+import i18n from './lib/i18n.ts'
 
 const plugin: CatalogPlugin<WFSConfig, WFSCapabilities> = {
   async prepare (context) {
@@ -20,6 +21,7 @@ const plugin: CatalogPlugin<WFSConfig, WFSCapabilities> = {
 
   metadata: {
     title: 'WFS',
+    i18n,
     capabilities
   },
 

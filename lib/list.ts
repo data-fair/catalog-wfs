@@ -67,7 +67,7 @@ export const list = async ({ catalogConfig, params }: ListContext<WFSConfig, WFS
   try {
     featureTypes = await fetchFeatureTypes(capabilitiesUrl.toString())
   } catch (error: any) {
-    console.error('Erreur lors de la récupération des FeatureTypes:', error.message)
+    console.error('Error retrieving FeatureTypes:', error.message)
     return { count: 0, results: [], path: [] }
   }
 
