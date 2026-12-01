@@ -3,222 +3,181 @@ import pick from 'stream-json/filters/pick.js'
 import streamArray from 'stream-json/streamers/stream-array.js'
 import chain from 'stream-chain'
 import path from 'path'
+import type { Readable } from 'stream'
 
 import axios from '@data-fair/lib-node/axios.js'
 import type { ResponseType } from 'axios'
 import type { CatalogPlugin, GetResourceContext, Resource } from '@data-fair/types-catalogs'
 import type { WFSConfig } from '#types'
 
+import { createClient, type WfsClient } from './utils/client.ts'
+import { detectLatLonFromBbox, geojsonCrsMember, isLatLonSrsName, isSupportedByDataFair, normalizeCrs, swapGeometryAxes } from './utils/crs.ts'
 import { convertGmlToGeoJson } from './utils/gml.ts'
 import { parser } from './utils/parser.ts'
+import { getCapabilities, pickOutputFormat, type WfsCapabilities, type WfsFeatureType } from './utils/wfs-capabilities.ts'
 
-const DEFAULT_PAGE_SIZE = 5000
+const PAGE_SIZE = 5000
+// The first page is read entirely to find the CRS and the axis order before writing the file
+const FIRST_PAGE_SIZE = 100
 
 /**
- * Allows you to make an HTTP request to retrieve the content of a page from the file to be downloaded.
- *
- * The requests are performed 3 times (retries). Indeed, it is possible to have an error because the calls
- * are chained too quickly, hence the implementation of an increasingly long timeout (2s to 6s) and
- * additional calls.
- *
- * @param url       Destination URL (containing startIndex and count)
- * @param log       Log instance to display information
- * @param resType   Expected response type with axios ('stream' or 'text')
- * @param retries   Number of attempts before giving up and triggering an error
- * @returns   HTTP request response
+ * Performs a GetFeature request, retried 3 times with an increasing delay (2s to 6s)
+ * because some servers fail when the calls are chained too quickly. Client errors are not retried.
  */
-const fetchPage = async (url: string, log: any, resType: ResponseType | undefined, retries = 3) => {
-  if (retries < 1) retries = 1
+const fetchPage = async (client: WfsClient, url: string, log: any, responseType: ResponseType, retries = 3) => {
   for (let i = 1; i <= retries; i++) {
     try {
-      return await axios.get(url, { responseType: resType, timeout: 0 })
+      return await client.get(url, { responseType, timeout: 0 })
     } catch (error: any) {
-      if (i === retries) throw error
+      const status = error.status ?? error.response?.status
+      if (i === retries || (status >= 400 && status < 500 && status !== 429)) throw error
       await log.warning(`Retry ${i}/${retries}: ${error.message}`)
       await new Promise(resolve => setTimeout(resolve, 2000 * i))
     }
   }
+  throw new Error('unreachable')
 }
 
-/**
- * Allows you to retrieve the stream of a page and import the data into a single file
- *
- * @param response    HTTP request response corresponding to the page
- * @param onFeature   Function to execute to add the data to the file
- * @returns   Number of results added
- */
-const streamPage = async (response: any, onFeature: (feature: any) => void): Promise<number> => {
-  let pageResults = 0
-  // `pick` is used to filter the array of features; we don't want the files one after the other, but simply to build a single one.
-  const pipelineResult = chain([response.data, pick.withParser({ filter: 'features' }), streamArray()])
+const readStream = async (stream: Readable) => {
+  const chunks: Buffer[] = []
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+  return Buffer.concat(chunks).toString()
+}
 
+// servers answer errors with an XML exception report, sometimes with a 200 status
+const throwIfXml = async (response: any) => {
+  if (!/xml/i.test(response.headers?.['content-type'] ?? '')) return
+  convertGmlToGeoJson(await readStream(response.data))
+  throw new Error('The server answered XML instead of GeoJSON')
+}
+
+/** Reads the features of a GeoJSON response stream, until the end or until onFeature returns false */
+const streamFeatures = async (response: any, onFeature: (feature: any) => boolean) => {
+  await throwIfXml(response)
+  const stream: Readable = response.data
   await new Promise<void>((resolve, reject) => {
-    pipelineResult.on('data', (data) => {
-      onFeature(data.value)
-      pageResults++
+    let stopped = false
+    const pipeline = chain([stream, pick.withParser({ filter: 'features' }), streamArray()])
+    pipeline.on('data', ({ value }) => {
+      if (stopped) return
+      if (!onFeature(value)) {
+        stopped = true
+        pipeline.destroy()
+        stream.destroy()
+        resolve()
+      }
     })
-    pipelineResult.on('end', resolve)
-    pipelineResult.on('error', reject)
+    pipeline.on('end', resolve)
+    pipeline.on('error', (err: Error) => stopped ? resolve() : reject(err))
   })
-
-  await new Promise<void>((resolve, reject) => {
-    if (response.data.destroyed) return resolve()
-    response.data.resume()
-    response.data.once('close', resolve)
-    response.data.once('end', resolve)
-    response.data.once('error', reject)
-  })
-
-  pipelineResult.destroy()
-  return pageResults
 }
 
-export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: GetResourceContext<WFSConfig>): ReturnType<CatalogPlugin['getResource']> => {
-  const version = catalogConfig.version || '2.0.0'
+const fingerprint = (feature: any) => feature?.id !== undefined ? `id:${feature.id}` : JSON.stringify(feature)
+
+const resolveOrigin = async (metadataUrls: string[]) => {
+  if (!metadataUrls.length) return undefined
+  for (const url of metadataUrls) {
+    try {
+      const response = await axios.head(url)
+      const contentType = (response.headers['content-type'] ?? '') as string
+      if (contentType.includes('text/html')) return url
+    } catch {}
+  }
+  // For stability and to ensure that we always get the same URL in case of a fallback,
+  // we only keep URLs that do not contain any parameters (better chance of having HTML
+  // rather than XML) and we sort them in alphabetical order.
+  const noQuery = metadataUrls.filter(u => !u.includes('?')).sort((a, b) => a.localeCompare(b))
+  return noQuery[0] ?? [...metadataUrls].sort((a, b) => a.localeCompare(b))[0]
+}
+
+const countFeatures = async (client: WfsClient, typeParams: Record<string, string>, log: any): Promise<number | 'unknown'> => {
+  if (client.version === '1.0.0') return 'unknown'
+  try {
+    const response = await client.get(client.url({ request: 'GetFeature', resultType: 'hits', ...typeParams }), { responseType: 'text' })
+    const collection = parser.parse(response.data).FeatureCollection
+    const total = client.version === '2.0.0' ? collection.numberMatched : collection.numberOfFeatures
+    if (total === 'unknown') return 'unknown'
+    return Number(total ?? 0)
+  } catch (error: any) {
+    await log.warning(`Error retrieving the total number of results: ${error.message}. The number of results is therefore unknown`)
+    return 'unknown'
+  }
+}
+
+export const getResource = async ({ resourceId, tmpDir, log, catalogConfig, secrets }: GetResourceContext<WFSConfig>): ReturnType<CatalogPlugin['getResource']> => {
+  const client = createClient(catalogConfig, secrets)
+  const version = client.version
   const featureTypeName = resourceId
 
   await log.step('Retrieving FeatureType metadata')
 
-  const capabilitiesUrl = new URL(catalogConfig.url)
-  capabilitiesUrl.searchParams.set('service', 'WFS')
-  capabilitiesUrl.searchParams.set('version', version)
-  capabilitiesUrl.searchParams.set('request', 'GetCapabilities')
-
-  let featureTitle = featureTypeName
-  let featureAbstract = ''
-  let origin: string | undefined
-  let keywords: string[] | undefined
-  let jsonOutputFormat: string | undefined
-
+  let capabilities: WfsCapabilities | undefined
+  let featureType: WfsFeatureType | undefined
   try {
-    const capsResponse = await axios.get(capabilitiesUrl.toString())
-    const capsParsed = parser.parse(capsResponse.data)
-
-    const operations = capsParsed?.WFS_Capabilities?.OperationsMetadata?.Operation
-    const getFeatureOp = Array.isArray(operations) ? operations.find((op: any) => op.name === 'GetFeature') : null
-    const outputFormatParam = Array.isArray(getFeatureOp?.Parameter)
-      ? getFeatureOp.Parameter.find((p: any) => p.name === 'outputFormat')
-      : getFeatureOp?.Parameter
-    const formats: string[] = Array.isArray(outputFormatParam?.AllowedValues?.Value)
-      ? outputFormatParam.AllowedValues.Value
-      : outputFormatParam?.AllowedValues?.Value ? [outputFormatParam.AllowedValues.Value] : []
-
-    jsonOutputFormat = formats.find(f => f === 'application/json' || f === 'json')
-
-    const ftList = capsParsed?.WFS_Capabilities?.FeatureTypeList?.FeatureType
-    const ftArray = Array.isArray(ftList) ? ftList : [ftList]
-    const ft = ftArray.find((f: any) => f.Name === featureTypeName || f.name === featureTypeName)
-
-    if (ft) {
-      featureTitle = ft.Title || ft.title || featureTypeName
-      featureAbstract = ft.Abstract || ft.abstract || ''
-
-      const metadataUrls = ft.MetadataURL || ft['ows:MetadataURL']
-      if (metadataUrls) {
-        const urls = Array.isArray(metadataUrls) ? metadataUrls : [metadataUrls]
-        for (const url of urls) {
-          try {
-            const response = await axios.head(url.href)
-            const contentType = (response.headers['content-type'] ?? '') as string
-            if (contentType.includes('text/html')) {
-              origin = url.href
-              break
-            }
-          } catch {}
-        }
-        // fallback if no HTML URL found
-        if (!origin) {
-          // For stability and to ensure that we always get the same URL in case of a fallback,
-          // we only keep URLs that do not contain any parameters (better chance of having HTML
-          // rather than XML) and we sort them in alphabetical order.
-          const noQuery = urls.filter(u => !u.href.includes('?')).sort((a, b) => a.href.localeCompare(b.href))
-          origin = noQuery[0]?.href ?? urls.sort((a, b) => a.href.localeCompare(b.href))[0]?.href
-        }
-      }
-
-      const keywordsNode = ft.Keywords || ft['ows:Keywords']
-      if (keywordsNode) {
-        const kwArray = Array.isArray(keywordsNode.Keyword)
-          ? keywordsNode.Keyword
-          : keywordsNode.Keyword ? [keywordsNode.Keyword] : []
-        const filtered = kwArray.filter(Boolean) as string[]
-        keywords = filtered.length > 0 ? filtered : undefined
-      }
-    }
+    capabilities = await getCapabilities(client)
+    featureType = capabilities.featureTypes.find(ft => ft.name === featureTypeName)
   } catch (error) {
     await log.warning(`Unable to retrieve metadata for ${featureTypeName}`)
   }
+  const origin = await resolveOrigin(featureType?.metadataUrls ?? [])
 
-  // Get the number of results
-  let nbTotalResults: number | 'unknown' = 0
+  const typeParams: Record<string, string> = { [version === '2.0.0' ? 'typeNames' : 'typeName']: featureTypeName }
 
-  const getNbResultsUrl = new URL(catalogConfig.url)
-  getNbResultsUrl.searchParams.set('service', 'WFS')
-  getNbResultsUrl.searchParams.set('version', version)
-  getNbResultsUrl.searchParams.set('request', 'GetFeature')
-  if (version !== '1.0.0') {
-    getNbResultsUrl.searchParams.set('resultType', 'hits')
-  } else {
-    nbTotalResults = 'unknown'
-  }
-
-  if (version === '2.0.0') {
-    getNbResultsUrl.searchParams.set('typeNames', featureTypeName)
-  } else {
-    getNbResultsUrl.searchParams.set('typeName', featureTypeName)
-  }
-
-  if (nbTotalResults !== 'unknown') {
-    try {
-      const response = await axios.get(getNbResultsUrl.toString())
-      const parseResponse = parser.parse(response.data)
-      if (version === '2.0.0') {
-        nbTotalResults = parseResponse.FeatureCollection.numberMatched === 'unknown'
-          ? 'unknown'
-          : parseResponse.FeatureCollection.numberMatched ?? 0
-      } else {
-        nbTotalResults = parseResponse.FeatureCollection.numberOfFeatures === 'unknown'
-          ? 'unknown'
-          : parseResponse.FeatureCollection.numberOfFeatures ?? 0
-      }
-    } catch (error: any) {
-      await log.warning(`Error retrieving the total number of results: ${error.message}. The number of results is therefore unknown`)
-      nbTotalResults = 'unknown'
-    }
-  }
-
+  const nbTotalResults = await countFeatures(client, typeParams, log)
   if (nbTotalResults !== 'unknown' && nbTotalResults <= 0) {
     await log.error('The source file does not contain any data.')
     throw new Error(`No data in the file to download (nbTotalResults = ${nbTotalResults})`)
   }
-
   if (nbTotalResults !== 'unknown') {
     await log.info(`Low estimate: ${nbTotalResults} results expected (some servers may cap the total count even though pagination is available)`)
   } else {
-    await log.warning('The number of expected results cannot be estimated. We assume that all data will be sent in a single stream.')
+    await log.warning('The number of expected results cannot be estimated.')
   }
 
   await log.step('Retrieving data (GetFeature)')
 
-  // Build the GetFeature URL
-  const getFeatureUrl = new URL(catalogConfig.url)
-  getFeatureUrl.searchParams.set('service', 'WFS')
-  getFeatureUrl.searchParams.set('version', version)
-  getFeatureUrl.searchParams.set('request', 'GetFeature')
+  const { format: outputFormat, json } = pickOutputFormat(capabilities?.outputFormats ?? [])
+  const paging = capabilities?.paging ?? true
+  if (!paging) await log.warning('The server does not implement paging, all the data is requested at once.')
 
-  if (version === '2.0.0') {
-    getFeatureUrl.searchParams.set('typeNames', featureTypeName)
-  } else {
-    getFeatureUrl.searchParams.set('typeName', featureTypeName)
+  // data-fair reprojects the projections it knows, the server is asked to reproject the others to WGS84
+  const nativeCrs = normalizeCrs(featureType?.defaultCrs)
+  const wgs84SrsName = version === '2.0.0' ? 'urn:ogc:def:crs:EPSG::4326' : 'EPSG:4326'
+  let srsName: string | undefined
+  if (nativeCrs && !isSupportedByDataFair(nativeCrs)) {
+    srsName = wgs84SrsName
+    await log.info(`The projection ${nativeCrs} is not supported by data-fair, the data is requested in WGS84 (EPSG:4326)`)
   }
 
-  if (jsonOutputFormat) {
-    getFeatureUrl.searchParams.set('outputFormat', jsonOutputFormat)
-  } else {
-    getFeatureUrl.searchParams.set('outputFormat', 'GML2')
+  // without paging, the limit (count, maxFeatures) is still supported, but not the offset (startIndex)
+  const pageUrl = (startIndex?: number, size?: number) => client.url({
+    request: 'GetFeature',
+    ...typeParams,
+    outputFormat,
+    srsName,
+    startIndex,
+    [version === '2.0.0' ? 'count' : 'maxFeatures']: size
+  })
+
+  // the crs member of a GeoJSON response often comes after the features, the whole first page is parsed
+  const readFirstPage = async () => {
+    const response = await fetchPage(client, pageUrl(paging ? 0 : undefined, FIRST_PAGE_SIZE), log, json ? 'stream' : 'text')
+    if (!json) return convertGmlToGeoJson(response.data)
+    await throwIfXml(response)
+    const collection = JSON.parse(await readStream(response.data))
+    return { features: (collection.features ?? []) as any[], srsName: collection.crs?.properties?.name as string | undefined }
   }
 
-  const fileExtension = 'geojson'
+  const fetchFeatures = async (url: string, accept: (feature: any) => boolean) => {
+    if (json) {
+      await streamFeatures(await fetchPage(client, url, log, 'stream'), accept)
+    } else {
+      for (const feature of convertGmlToGeoJson((await fetchPage(client, url, log, 'text')).data).features) {
+        if (!accept(feature)) break
+      }
+    }
+  }
+
   const safeFileName = featureTypeName
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -226,125 +185,81 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '')
     .toLowerCase()
-
+  const fileExtension = 'geojson'
   const destPath = path.join(tmpDir, `${safeFileName}.${fileExtension}`)
 
   try {
-    if (jsonOutputFormat) {
-      // Fetch first page as JSON to extract envelope metadata (crs, etc.)
-      getFeatureUrl.searchParams.set('startIndex', '0')
-      getFeatureUrl.searchParams.set('count', '1')
-      const firstPage = (await axios.get(getFeatureUrl.toString(), { responseType: 'json' })).data
+    let firstPage = await readFirstPage()
+    let crs = normalizeCrs(firstPage.srsName) ?? (srsName ? 'EPSG:4326' : nativeCrs)
+    if (crs && !isSupportedByDataFair(crs) && !srsName) {
+      srsName = wgs84SrsName
+      await log.info(`The projection ${crs} is not supported by data-fair, the data is requested in WGS84 (EPSG:4326)`)
+      firstPage = await readFirstPage()
+      crs = normalizeCrs(firstPage.srsName) ?? 'EPSG:4326'
+    }
 
-      const writer = fs.createWriteStream(destPath)
+    let swapAxes = false
+    if (crs === 'EPSG:4326') {
+      const fallback = !json && version !== '1.0.0' && isLatLonSrsName(firstPage.srsName ?? srsName)
+      swapAxes = detectLatLonFromBbox(firstPage.features, featureType?.wgs84Bbox) ?? fallback
+      if (swapAxes) await log.info('The coordinates are written latitude first, they are swapped to longitude first')
+    }
 
-      // Write envelope from first page
-      writer.write('{"type":"FeatureCollection"')
-      if (firstPage.crs) writer.write(`,"crs":${JSON.stringify(firstPage.crs)}`)
-      writer.write(',"features":[')
+    const writer = fs.createWriteStream(destPath)
+    writer.write('{"type":"FeatureCollection"')
+    // WGS84 is the GeoJSON default, its crs member is only kept when the server wrote one (as before),
+    // data-fair handles a geometry with a crs as a projected geometry
+    if (crs && (crs !== 'EPSG:4326' || (json && firstPage.srsName))) {
+      writer.write(`,"crs":${JSON.stringify(geojsonCrsMember(crs))}`)
+    }
+    writer.write(',"features":[')
 
-      let isFirst = true
-      let nbResults = 0
+    let nbResults = 0
+    const writeFeature = (feature: any) => {
+      if (swapAxes) feature = { ...feature, geometry: swapGeometryAxes(feature.geometry) }
+      if (nbResults > 0) writer.write(',')
+      writer.write(JSON.stringify(feature))
+      nbResults++
+    }
 
-      // Write features from first page
-      for (const feature of firstPage.features ?? []) {
-        if (!isFirst) writer.write(',')
-        writer.write(JSON.stringify(feature))
-        isFirst = false
-        nbResults++
-      }
-
-      // We define a boolean hasMore to avoid an ESLint error
-      while (true) {
-        getFeatureUrl.searchParams.set('startIndex', nbResults.toString())
-        getFeatureUrl.searchParams.set('count', DEFAULT_PAGE_SIZE.toString())
-        // WARNING : The count is not taken into account when stopping the loop because some servers
-        // may have their own limits that do not consider the count provided.
-
-        const response = await fetchPage(getFeatureUrl.toString(), log, 'stream')
-        const pageResults = await streamPage(response, (feature) => {
-          if (!isFirst) writer.write(',')
-          writer.write(JSON.stringify(feature))
-          isFirst = false
-        })
-
-        // Added a timeout to prevent server overload that could stop requests.
-        // await new Promise(resolve => setTimeout(resolve, 500))
-
-        // If we get a blank page, we've reached the end of data processing and we stop here.
-        // We add this condition in case we don't know the number of expected results or if there's a potential error.
-        if (pageResults === 0) break
-        nbResults += pageResults
-      }
-
-      writer.write(']}')
-      await new Promise<void>((resolve, reject) => {
-        writer.end((err: any) => err ? reject(err) : resolve())
-      })
-      if (nbResults === 0) {
-        throw new Error('The source file does not contain any data.')
-      }
+    if (!paging) {
+      await fetchFeatures(pageUrl(), (feature) => { writeFeature(feature); return true })
     } else {
-      // Fetch first page to extract envelope metadata (crs, etc.)
-      getFeatureUrl.searchParams.set('startIndex', '0')
-      getFeatureUrl.searchParams.set('count', '1')
-
-      const firstResponse = await axios.get(getFeatureUrl.toString(), { responseType: 'text' })
-      const firstConverted = convertGmlToGeoJson(firstResponse.data)
-      const firstFeatures = firstConverted.features ?? []
-
-      const writer = fs.createWriteStream(destPath)
-
-      // Write envelope from first page
-      writer.write('{"type":"FeatureCollection"')
-      if (firstConverted.crs) writer.write(`,"crs":${JSON.stringify(firstConverted.crs)}`)
-      writer.write(',"features":[')
-
-      let isFirst = true
-      let nbResults = 0
-
-      // Write features from first page
-      for (const feature of firstFeatures) {
-        if (!isFirst) writer.write(',')
-        writer.write(JSON.stringify(feature))
-        isFirst = false
-        nbResults++
-      }
-
-      // We define a boolean hasMore to avoid an ESLint error
-      while (true) {
-        getFeatureUrl.searchParams.set('startIndex', nbResults.toString())
-        getFeatureUrl.searchParams.set('count', DEFAULT_PAGE_SIZE.toString())
-        // WARNING : The count is not taken into account when stopping the loop because some servers
-        // may have their own limits that do not consider the count provided.
-
-        const response = await fetchPage(getFeatureUrl.toString(), log, 'text')
-        const features = convertGmlToGeoJson(response!.data).features ?? []
-
-        for (const feature of features) {
-          if (!isFirst) writer.write(',')
-          writer.write(JSON.stringify(feature))
-          isFirst = false
+      firstPage.features.forEach(writeFeature)
+      // a server ignoring startIndex answers the same page again
+      let previousFirst = firstPage.features.length ? fingerprint(firstPage.features[0]) : undefined
+      let pageResults = firstPage.features.length
+      while (pageResults > 0) {
+        pageResults = 0
+        let repeated = false
+        await fetchFeatures(pageUrl(nbResults, PAGE_SIZE), (feature) => {
+          if (pageResults === 0) {
+            const current = fingerprint(feature)
+            if (current === previousFirst) {
+              repeated = true
+              return false
+            }
+            previousFirst = current
+          }
+          writeFeature(feature)
+          pageResults++
+          return true
+        })
+        if (repeated) {
+          await log.warning('The server returned the same page again, it does not seem to support paging (startIndex). Stopping here.')
+          break
         }
-
-        // Added a timeout to prevent server overload that could stop requests.
-        // await new Promise(resolve => setTimeout(resolve, 500))
-
-        nbResults += features.length
-
-        // If we get a blank page, we've reached the end of data processing and we stop here.
-        // We add this condition in case we don't know the number of expected results or if there's a potential error.
-        if (features.length === 0) break
-      }
-
-      writer.write(']}')
-      await new Promise<void>((resolve, reject) => {
-        writer.end((err: any) => err ? reject(err) : resolve())
-      })
-      if (nbResults === 0) {
-        throw new Error('The source file does not contain any data.')
       }
     }
+
+    writer.write(']}')
+    await new Promise<void>((resolve, reject) => {
+      writer.end((err: any) => err ? reject(err) : resolve())
+    })
+    if (nbResults === 0) {
+      throw new Error('The source file does not contain any data.')
+    }
+    await log.info(`${nbResults} features retrieved`)
   } catch (error: any) {
     throw new Error(`Error retrieving data: ${error.message}`)
   }
@@ -353,11 +268,11 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig }: Ge
 
   return {
     id: resourceId,
-    title: featureTitle,
-    description: featureAbstract,
+    title: featureType?.title ?? featureTypeName,
+    description: featureType?.abstract ?? '',
     filePath: destPath,
     format: fileExtension,
     ...(origin && { origin }),
-    ...(keywords && keywords.length > 0 && { keywords })
+    ...(featureType?.keywords && { keywords: featureType.keywords })
   } as Resource
 }
