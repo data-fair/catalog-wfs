@@ -3,11 +3,14 @@ import { URL } from 'url'
 import type { WFSConfig } from '#types'
 import type { WFSCapabilities } from './capabilities.ts'
 import type { PrepareContext } from '@data-fair/types-catalogs'
-import axios from '@data-fair/lib-node/axios.js'
 
-import { parser } from './utils/parser.ts'
+import { createClient } from './utils/client.ts'
+import { fetchCapabilities } from './utils/wfs-capabilities.ts'
 
-export default async ({ catalogConfig, capabilities }: PrepareContext<WFSConfig, WFSCapabilities>) => {
+const MASK = '********'
+const secretFields = { basic: 'password', bearer: 'token', apiKey: 'apiKey' } as const
+
+export default async ({ catalogConfig, secrets }: PrepareContext<WFSConfig, WFSCapabilities>) => {
   if (!catalogConfig?.url) {
     throw new Error('The WFS service URL is required.')
   }
@@ -48,25 +51,32 @@ export default async ({ catalogConfig, capabilities }: PrepareContext<WFSConfig,
     catalogConfig.version = '2.0.0'
   }
 
-  // Check connection
-  const capabilitiesUrl = new URL(catalogConfig.url)
-  capabilitiesUrl.searchParams.set('service', 'WFS')
-  capabilitiesUrl.searchParams.set('version', catalogConfig.version)
-  capabilitiesUrl.searchParams.set('request', 'GetCapabilities')
+  // Move the secret of the chosen authentication method to the secrets and mask it in the config
+  const auth = catalogConfig.auth
+  const secretField = auth && auth.method !== 'none' ? secretFields[auth.method] : undefined
+  for (const field of Object.values(secretFields)) {
+    if (field !== secretField) delete secrets[field]
+  }
+  if (auth && secretField) {
+    const value = (auth as Record<string, any>)[secretField]
+    if (value === '') {
+      delete secrets[secretField]
+    } else if (value && value !== MASK) {
+      secrets[secretField] = value
+      ;(auth as Record<string, any>)[secretField] = MASK
+    }
+  }
 
-  let capsParsed
+  // Check connection
   try {
-    const capsResponse = await axios.get(capabilitiesUrl.toString())
-    capsParsed = parser.parse(capsResponse.data)
+    await fetchCapabilities(createClient(catalogConfig, secrets))
   } catch (error: any) {
+    if (error.message === 'The server is not a WFS server.') throw error
     throw new Error(`Connection test failed: ${error.message}`)
   }
 
-  if (!capsParsed.WFS_Capabilities) {
-    throw new Error('The server is not a WFS server.')
-  }
-
   return {
-    catalogConfig
+    catalogConfig,
+    secrets
   }
 }

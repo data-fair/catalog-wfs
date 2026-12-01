@@ -42,6 +42,179 @@
         "1.1.0",
         "2.0.0"
       ]
+    },
+    "auth": {
+      "type": "object",
+      "title": "Authentication",
+      "x-i18n-title": {
+        "fr": "Authentification"
+      },
+      "discriminator": {
+        "propertyName": "method"
+      },
+      "default": {
+        "method": "none"
+      },
+      "oneOfLayout": {
+        "label": "Authentication method",
+        "x-i18n-label": {
+          "fr": "Méthode d'authentification"
+        }
+      },
+      "oneOf": [
+        {
+          "title": "None",
+          "x-i18n-title": {
+            "fr": "Aucune"
+          },
+          "required": [
+            "method"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "none"
+            }
+          }
+        },
+        {
+          "title": "Basic",
+          "x-i18n-title": {
+            "en": "Basic (username and password)",
+            "fr": "Basique (identifiant et mot de passe)"
+          },
+          "required": [
+            "method",
+            "username",
+            "password"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "basic"
+            },
+            "username": {
+              "type": "string",
+              "title": "Username",
+              "x-i18n-title": {
+                "fr": "Identifiant"
+              }
+            },
+            "password": {
+              "type": "string",
+              "title": "Password",
+              "x-i18n-title": {
+                "fr": "Mot de passe"
+              },
+              "layout": {
+                "props": {
+                  "type": "password",
+                  "autocomplete": "suppress"
+                }
+              }
+            }
+          }
+        },
+        {
+          "title": "Bearer token",
+          "x-i18n-title": {
+            "fr": "Jeton Bearer"
+          },
+          "required": [
+            "method",
+            "token"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "bearer"
+            },
+            "token": {
+              "type": "string",
+              "title": "Token",
+              "x-i18n-title": {
+                "fr": "Jeton"
+              },
+              "description": "Sent in the header `Authorization: Bearer <token>`.",
+              "x-i18n-description": {
+                "fr": "Envoyé dans l'en-tête `Authorization: Bearer <jeton>`."
+              },
+              "layout": {
+                "props": {
+                  "type": "password",
+                  "autocomplete": "suppress"
+                }
+              }
+            }
+          }
+        },
+        {
+          "title": "API key",
+          "x-i18n-title": {
+            "fr": "Clé d'API"
+          },
+          "required": [
+            "method",
+            "location",
+            "name",
+            "apiKey"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "apiKey"
+            },
+            "location": {
+              "type": "string",
+              "title": "Sent in",
+              "x-i18n-title": {
+                "fr": "Envoyée dans"
+              },
+              "default": "header",
+              "oneOf": [
+                {
+                  "const": "header",
+                  "title": "An HTTP header",
+                  "x-i18n-title": {
+                    "fr": "Un en-tête HTTP"
+                  }
+                },
+                {
+                  "const": "query",
+                  "title": "A URL parameter",
+                  "x-i18n-title": {
+                    "fr": "Un paramètre d'URL"
+                  }
+                }
+              ]
+            },
+            "name": {
+              "type": "string",
+              "title": "Header or parameter name",
+              "x-i18n-title": {
+                "fr": "Nom de l'en-tête ou du paramètre"
+              },
+              "examples": [
+                "X-API-Key",
+                "apikey"
+              ]
+            },
+            "apiKey": {
+              "type": "string",
+              "title": "Key",
+              "x-i18n-title": {
+                "fr": "Clé"
+              },
+              "layout": {
+                "props": {
+                  "type": "password",
+                  "autocomplete": "suppress"
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

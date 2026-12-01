@@ -26,6 +26,25 @@ const getResourceParams = {
 }
 
 describe('catalog-wfs', () => {
+  describe('prepare', () => {
+    it('moves the secret of the authentication to the secrets and masks it', async () => {
+      const config = { ...catalogConfig, auth: { method: 'apiKey', location: 'query', name: 'unused', apiKey: 'my-key' } }
+      const prepared: any = await catalogPlugin.prepare({ catalogConfig: config, capabilities: [], secrets: {} })
+      assert.equal(prepared.catalogConfig.auth.apiKey, '********')
+      assert.deepEqual(prepared.secrets, { apiKey: 'my-key' })
+
+      // saving again the masked config keeps the secret, switching to no authentication removes it
+      const again = await catalogPlugin.prepare({ catalogConfig: prepared.catalogConfig, capabilities: [], secrets: prepared.secrets! })
+      assert.deepEqual(again.secrets, { apiKey: 'my-key' })
+      const none = await catalogPlugin.prepare({ catalogConfig: { ...catalogConfig, auth: { method: 'none' } }, capabilities: [], secrets: { ...prepared.secrets } })
+      assert.deepEqual(none.secrets, {})
+    })
+
+    it('refuses an URL of the internal network', async () => {
+      await assert.rejects(catalogPlugin.prepare({ catalogConfig: { url: 'http://127.0.0.1:8080/wfs' }, capabilities: [], secrets: {} }), /internal network/)
+    })
+  })
+
   describe('list', () => {
     it('should list FeatureTypes from WFS 2.0.0', async () => {
       const res = await catalogPlugin.list({

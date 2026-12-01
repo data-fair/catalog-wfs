@@ -5,6 +5,7 @@ import type CatalogPlugin from '@data-fair/types-catalogs'
 import type { WFSConfig } from '#types'
 
 import plugin from '../index.ts'
+import { createClient } from '../lib/utils/client.ts'
 import { normalizeCrs } from '../lib/utils/crs.ts'
 import { convertGmlToGeoJson } from '../lib/utils/gml.ts'
 import { startWfsMock, type MockOptions, type MockServer } from './wfs-mock.ts'
@@ -174,6 +175,43 @@ describe('catalog-wfs with a mock server', () => {
       assert.equal(result.features[1].geometry.type, 'MultiPolygon')
       assert.equal(result.features[1].geometry.coordinates.length, 2)
       assert.deepEqual(result.features[2].geometry, { type: 'MultiLineString', coordinates: [[[0, 0], [1, 1]]] })
+    })
+  })
+
+  describe('authentication', () => {
+    const cases: [string, MockOptions['auth'], WFSConfig['auth'], Record<string, string>][] = [
+      ['basic', { header: 'authorization', value: 'Basic ' + Buffer.from('user:pass').toString('base64') }, { method: 'basic', username: 'user', password: '********' }, { password: 'pass' }],
+      ['bearer', { header: 'authorization', value: 'Bearer tok' }, { method: 'bearer', token: '********' }, { token: 'tok' }],
+      ['api key header', { header: 'X-API-Key', value: 'k' }, { method: 'apiKey', location: 'header', name: 'X-API-Key', apiKey: '********' }, { apiKey: 'k' }],
+      ['api key query', { query: 'apikey', value: 'k' }, { method: 'apiKey', location: 'query', name: 'apikey', apiKey: '********' }, { apiKey: 'k' }]
+    ]
+    for (const [name, mockAuth, auth, secrets] of cases) {
+      it(`authenticates every request with ${name}`, async () => {
+        const { geojson, resource } = await download({ auth: mockAuth }, { auth }, secrets)
+        assert.equal(geojson.features.length, 10)
+        assert.equal(resource.title, 'Test points')
+        assert.ok(server!.requests.length >= 4)
+      })
+    }
+
+    it('fails without the credentials', async () => {
+      await assert.rejects(download({ auth: { header: 'authorization', value: 'Bearer tok' } }), /401/)
+    })
+
+    it('lists the feature types with the credentials', async () => {
+      server = await startWfsMock({ auth: { query: 'apikey', value: 'k' } })
+      const catalogConfig = { url: server.url, auth: { method: 'apiKey', location: 'query', name: 'apikey', apiKey: '********' } }
+      const res = await catalogPlugin.list({ catalogConfig, secrets: { apiKey: 'k' }, params: { currentFolderId: 'test' } })
+      assert.deepEqual(res.results.map(r => r.id), ['test:points'])
+    })
+
+    it('does not send an api key header to another host after a redirect', async () => {
+      server = await startWfsMock()
+      const client = createClient({ url: server.url.replace('/wfs', '/redirect'), auth: { method: 'apiKey', location: 'header', name: 'X-API-Key', apiKey: '********' } }, { apiKey: 'k' })
+      await client.get(client.url({ request: 'GetCapabilities' }))
+      assert.equal(server.headers[0]['x-api-key'], 'k')
+      assert.equal(server.headers[1].host?.startsWith('localhost'), true)
+      assert.equal(server.headers[1]['x-api-key'], undefined)
     })
   })
 })
