@@ -72,6 +72,11 @@ describe('catalog-wfs with a mock server', () => {
       assert.ok(getFeatures.every(r => r.searchParams.get('typeName') === 'test:points'))
     })
 
+    it('stops on the empty body a server answers past the last feature', async () => {
+      const { geojson } = await download({ features: 111, emptyBodyPastEnd: true }, { version: '1.1.0' })
+      assert.deepEqual(ids(geojson), range(111))
+    })
+
     it('pages in WFS 1.0 and reads its capabilities format', async () => {
       const { geojson, resource } = await download({ features: 150, outputFormats: ['GML2', 'JSON'] }, { version: '1.0.0' })
       assert.deepEqual(ids(geojson), range(150))

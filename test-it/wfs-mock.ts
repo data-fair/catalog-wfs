@@ -13,6 +13,8 @@ export type MockOptions = {
   gmlLatLon?: boolean
   auth?: { header: string, value: string } | { query: string, value: string }
   getFeatureException?: boolean
+  /** an empty body instead of an empty GeoJSON collection past the last feature, like MapServer */
+  emptyBodyPastEnd?: boolean
 }
 
 export type MockServer = {
@@ -142,6 +144,7 @@ export const startWfsMock = async (options: MockOptions = {}): Promise<MockServe
 
     if (outputFormat && /json/i.test(outputFormat)) {
       res.writeHead(200, { 'content-type': 'application/json' })
+      if (opts.emptyBodyPastEnd && !indexes.length) return res.end()
       const features = indexes.map(i => ({ type: 'Feature', id: `points.${i}`, geometry: { type: 'Point', coordinates: ftCoordinates(i, requestedCrs) }, properties: { id: i } }))
       return res.end(JSON.stringify({ type: 'FeatureCollection', features, crs: { type: 'name', properties: { name: `urn:ogc:def:crs:EPSG::${requestedCrs.replace('EPSG:', '')}` } } }))
     }

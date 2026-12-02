@@ -57,6 +57,9 @@ const streamFeatures = async (response: any, onFeature: (feature: any) => boolea
   const stream: Readable = response.data
   await new Promise<void>((resolve, reject) => {
     let stopped = false
+    // MapServer answers an empty body instead of an empty collection past the last feature
+    let received = false
+    stream.once('data', () => { received = true })
     const pipeline = chain([stream, pick.withParser({ filter: 'features' }), streamArray()])
     pipeline.on('data', ({ value }) => {
       if (stopped) return
@@ -68,7 +71,7 @@ const streamFeatures = async (response: any, onFeature: (feature: any) => boolea
       }
     })
     pipeline.on('end', resolve)
-    pipeline.on('error', (err: Error) => stopped ? resolve() : reject(err))
+    pipeline.on('error', (err: Error) => stopped || (!received && stream.readableEnded) ? resolve() : reject(err))
   })
 }
 
