@@ -81,6 +81,12 @@ describe('catalog-wfs with a mock server', () => {
       await assert.rejects(download({ features: 0, emptyBodyPastEnd: true }, { version: '1.0.0' }), /does not contain any data/)
     })
 
+    it('imports everything when the server does not give the number of results', async () => {
+      const { geojson, messages } = await download({ features: 300, hitsWithoutCount: true }, { version: '1.1.0' })
+      assert.deepEqual(ids(geojson), range(300))
+      assert.ok(messages.some(m => m.level === 'warning' && m.msg.includes('cannot be estimated')))
+    })
+
     it('pages in WFS 1.0 and reads its capabilities format', async () => {
       const { geojson, resource } = await download({ features: 150, outputFormats: ['GML2', 'JSON'] }, { version: '1.0.0' })
       assert.deepEqual(ids(geojson), range(150))

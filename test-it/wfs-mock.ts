@@ -15,6 +15,8 @@ export type MockOptions = {
   getFeatureException?: boolean
   /** an empty body instead of an empty GeoJSON collection past the last feature, like MapServer */
   emptyBodyPastEnd?: boolean
+  /** a hits response without numberOfFeatures / numberMatched */
+  hitsWithoutCount?: boolean
 }
 
 export type MockServer = {
@@ -126,6 +128,7 @@ export const startWfsMock = async (options: MockOptions = {}): Promise<MockServe
 
     if (param('resultType') === 'hits') {
       res.writeHead(200, { 'content-type': 'application/xml' })
+      if (opts.hitsWithoutCount) return res.end('<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs"/>')
       const attr = version === '2.0.0' ? 'numberMatched' : 'numberOfFeatures'
       return res.end(`<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs" ${attr}="${opts.features}"/>`)
     }

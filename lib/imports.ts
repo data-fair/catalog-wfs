@@ -99,8 +99,8 @@ const countFeatures = async (client: WfsClient, typeParams: Record<string, strin
     const response = await client.get(client.url({ request: 'GetFeature', resultType: 'hits', ...typeParams }), { responseType: 'text' })
     const collection = parser.parse(response.data).FeatureCollection
     const total = client.version === '2.0.0' ? collection.numberMatched : collection.numberOfFeatures
-    if (total === 'unknown') return 'unknown'
-    return Number(total ?? 0)
+    const count = Number(total)
+    return total === undefined || total === '' || !Number.isFinite(count) ? 'unknown' : count
   } catch (error: any) {
     await log.warning(`Error retrieving the total number of results: ${error.message}. The number of results is therefore unknown`)
     return 'unknown'
