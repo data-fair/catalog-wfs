@@ -167,7 +167,9 @@ export const getResource = async ({ resourceId, tmpDir, log, catalogConfig, secr
     const response = await fetchPage(client, pageUrl(paging ? 0 : undefined, FIRST_PAGE_SIZE), log, json ? 'stream' : 'text')
     if (!json) return convertGmlToGeoJson(response.data)
     await throwIfXml(response)
-    const collection = JSON.parse(await readStream(response.data))
+    const body = await readStream(response.data)
+    if (!body) return { features: [] as any[], srsName: undefined }
+    const collection = JSON.parse(body)
     return { features: (collection.features ?? []) as any[], srsName: collection.crs?.properties?.name as string | undefined }
   }
 

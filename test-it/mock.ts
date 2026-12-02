@@ -77,6 +77,10 @@ describe('catalog-wfs with a mock server', () => {
       assert.deepEqual(ids(geojson), range(111))
     })
 
+    it('reports an empty layer answered with an empty body', async () => {
+      await assert.rejects(download({ features: 0, emptyBodyPastEnd: true }, { version: '1.0.0' }), /does not contain any data/)
+    })
+
     it('pages in WFS 1.0 and reads its capabilities format', async () => {
       const { geojson, resource } = await download({ features: 150, outputFormats: ['GML2', 'JSON'] }, { version: '1.0.0' })
       assert.deepEqual(ids(geojson), range(150))
