@@ -87,6 +87,10 @@ describe('catalog-wfs with a mock server', () => {
       assert.ok(messages.some(m => m.level === 'warning' && m.msg.includes('cannot be estimated')))
     })
 
+    it('fails instead of truncating when a GML page is not a feature collection', async () => {
+      await assert.rejects(download({ features: 300, outputFormats: ['GML2'], htmlOnPage: 2 }, { version: '1.0.0' }), /did not answer a feature collection/)
+    })
+
     it('pages in WFS 1.0 and reads its capabilities format', async () => {
       const { geojson, resource } = await download({ features: 150, outputFormats: ['GML2', 'JSON'] }, { version: '1.0.0' })
       assert.deepEqual(ids(geojson), range(150))

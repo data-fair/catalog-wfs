@@ -166,7 +166,10 @@ export function convertGmlToGeoJson (gml: string): { type: 'FeatureCollection', 
 
   const featureCollection = { type: 'FeatureCollection' as const, features: [] as any[], srsName: undefined as string | undefined }
   const rootKey = Object.keys(parsed).find(k => k.toLowerCase().includes('featurecollection'))
-  if (!rootKey) return featureCollection
+  if (!rootKey) {
+    if (gml.trim()) throw new Error(`The server did not answer a feature collection: ${gml.trim().slice(0, 200)}`)
+    return featureCollection
+  }
   const root = parsed[rootKey]
   const context: Context = { dimension: 2, state: {} }
 

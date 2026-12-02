@@ -17,6 +17,8 @@ export type MockOptions = {
   emptyBodyPastEnd?: boolean
   /** a hits response without numberOfFeatures / numberMatched */
   hitsWithoutCount?: boolean
+  /** this GetFeature page (from 1) is an HTML page with a 200 status, like a maintenance page */
+  htmlOnPage?: number
 }
 
 export type MockServer = {
@@ -89,6 +91,7 @@ export const startWfsMock = async (options: MockOptions = {}): Promise<MockServe
     ...options
   }
   const requests: URL[] = []
+  let featurePages = 0
   const headers: http.IncomingHttpHeaders[] = []
 
   const server = http.createServer((req, res) => {
@@ -131,6 +134,11 @@ export const startWfsMock = async (options: MockOptions = {}): Promise<MockServe
       if (opts.hitsWithoutCount) return res.end('<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs"/>')
       const attr = version === '2.0.0' ? 'numberMatched' : 'numberOfFeatures'
       return res.end(`<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs" ${attr}="${opts.features}"/>`)
+    }
+
+    if (++featurePages === opts.htmlOnPage) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end('<html><body>Maintenance</body></html>')
     }
 
     const ignoreStart = opts.paging !== 'standard'
